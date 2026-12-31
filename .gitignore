@@ -1,0 +1,22 @@
+# 本地运行状态与个人仓库列表配置（切勿提交工作路径与提交历史）
+config.json
+config.json.bak
+
+# Python 虚拟环境与字节码缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# PyInstaller 打包缓存与单文件运行时目录（LightTree.exe 随仓库提交供他人直接使用）
+.runtime/
+build/
+dist/
+release/
+*.spec
+
+# 编辑器配置
+.vs/
+.vscode/
+.idea/
