@@ -252,12 +252,20 @@ class GitClient:
                 pass
         return dot_git
 
-    def get_status(self, repo_path: str, show_all_untracked: bool = False) -> Tuple[RepoStatus, float]:
+    def get_status(
+        self,
+        repo_path: str,
+        show_all_untracked: bool = False,
+        detect_renames: bool = True,
+    ) -> Tuple[RepoStatus, float]:
         """使用 `git status --porcelain=v2 --branch -z` 高速解析大仓库工作区变更."""
         u_flag = "-uall" if show_all_untracked else "-unormal"
+        cmd_args = ["status", "--porcelain=v2", "--branch", "-z", u_flag]
+        if not detect_renames:
+            cmd_args.append("--no-renames")
         _, raw, _, ms = self.run_raw(
             repo_path,
-            ["status", "--porcelain=v2", "--branch", "-z", u_flag],
+            cmd_args,
             timeout=60,
         )
         status = RepoStatus()
@@ -375,7 +383,7 @@ class GitClient:
         if not os.path.isdir(repo_path):
             return RepoSummary(path=repo_path, name=display_name, is_valid=False, error="目录不存在")
         try:
-            st, _ = self.get_status(repo_path, show_all_untracked=False)
+            st, _ = self.get_status(repo_path, show_all_untracked=False, detect_renames=False)
             return RepoSummary(
                 path=repo_path,
                 name=display_name,
@@ -422,14 +430,14 @@ class GitClient:
         file_path: str,
         max_lines: int = 3000,
     ) -> DiffResult:
-        """获取某次历史提交中指定文件的 Diff."""
+        """获取某次历史提交中指定文件的 Diff（只读浏览无需保留每行 raw_bytes，节省一半内存）."""
         # 使用 git show <oid> --format= -U3 -- <file> 兼容根提交与普通提交
         _, raw, _, _ = self.run_raw(
             repo_path,
             ["show", "-m", "--first-parent", "--format=", "-U3", commit_oid, "--", file_path],
             check=False,
         )
-        return self._parse_unified_diff(file_path, raw, max_lines=max_lines)
+        return self._parse_unified_diff(file_path, raw, max_lines=max_lines, keep_raw_bytes=False)
 
     def _build_untracked_preview(self, repo_path: str, file_path: str, max_lines: int) -> DiffResult:
         full_path = os.path.join(repo_path, file_path)
@@ -470,7 +478,13 @@ class GitClient:
             res.raw_preview_text = f"无法读取文件: {exc}"
             return res
 
-    def _parse_unified_diff(self, file_path: str, raw: bytes, max_lines: int) -> DiffResult:
+    def _parse_unified_diff(
+        self,
+        file_path: str,
+        raw: bytes,
+        max_lines: int,
+        keep_raw_bytes: bool = True,
+    ) -> DiffResult:
         res = DiffResult(path=file_path)
         if not raw:
             return res
@@ -496,7 +510,7 @@ class GitClient:
 
                 m = HUNK_HEADER_RE.match(line_str)
                 if m:
-                    res.raw_header_bytes = b"".join(header_bytes_list)
+                    res.raw_header_bytes = b"".join(header_bytes_list) if keep_raw_bytes else b""
                     res.header_text = "\n".join(header_text_list)
                     old_start = int(m.group(1))
                     old_count = int(m.group(2)) if m.group(2) is not None else 1
@@ -504,7 +518,7 @@ class GitClient:
                     new_count = int(m.group(4)) if m.group(4) is not None else 1
                     current_hunk = DiffHunk(
                         header=line_str,
-                        raw_header=rb,
+                        raw_header=rb if keep_raw_bytes else b"",
                         old_start=old_start,
                         old_count=old_count,
                         new_start=new_start,
@@ -514,7 +528,8 @@ class GitClient:
                     old_ln = old_start
                     new_ln = new_start
                 else:
-                    header_bytes_list.append(rb)
+                    if keep_raw_bytes:
+                        header_bytes_list.append(rb)
                     header_text_list.append(line_str)
                 continue
 
@@ -530,7 +545,7 @@ class GitClient:
                 new_count = int(m.group(4)) if m.group(4) is not None else 1
                 current_hunk = DiffHunk(
                     header=line_str,
-                    raw_header=rb,
+                    raw_header=rb if keep_raw_bytes else b"",
                     old_start=old_start,
                     old_count=old_count,
                     new_start=new_start,
@@ -550,33 +565,34 @@ class GitClient:
                 res.is_truncated = True
                 break
 
+            line_raw = rb if keep_raw_bytes else b""
             prefix = line_str[0] if line_str else " "
             content = line_str[1:] if line_str else ""
             if prefix == "+":
                 current_hunk.lines.append(
-                    DiffLine(origin="+", text=content, raw_bytes=rb, old_lineno=None, new_lineno=new_ln)
+                    DiffLine(origin="+", text=content, raw_bytes=line_raw, old_lineno=None, new_lineno=new_ln)
                 )
                 new_ln += 1
             elif prefix == "-":
                 current_hunk.lines.append(
-                    DiffLine(origin="-", text=content, raw_bytes=rb, old_lineno=old_ln, new_lineno=None)
+                    DiffLine(origin="-", text=content, raw_bytes=line_raw, old_lineno=old_ln, new_lineno=None)
                 )
                 old_ln += 1
             elif prefix == "\\":
                 # \ No newline at end of file
                 current_hunk.lines.append(
-                    DiffLine(origin="\\", text=line_str, raw_bytes=rb, old_lineno=None, new_lineno=None)
+                    DiffLine(origin="\\", text=line_str, raw_bytes=line_raw, old_lineno=None, new_lineno=None)
                 )
             else:
                 current_hunk.lines.append(
-                    DiffLine(origin=" ", text=content, raw_bytes=rb, old_lineno=old_ln, new_lineno=new_ln)
+                    DiffLine(origin=" ", text=content, raw_bytes=line_raw, old_lineno=old_ln, new_lineno=new_ln)
                 )
                 old_ln += 1
                 new_ln += 1
 
         if not res.hunks and header_text_list:
             res.header_text = "\n".join(header_text_list)
-            res.raw_header_bytes = b"".join(header_bytes_list)
+            res.raw_header_bytes = b"".join(header_bytes_list) if keep_raw_bytes else b""
 
         return res
 
@@ -810,8 +826,8 @@ class GitClient:
         )
 
     def get_branches(self, repo_path: str) -> Tuple[List[BranchInfo], List[BranchInfo]]:
-        """返回 (本地分支列表, 远端分支列表)."""
-        fmt = "%(HEAD)|%(refname:short)|%(upstream:short)|%(upstream:track)|%(objectname:short)|%(contents:subject)"
+        """单次进程调用返回 (本地分支列表, 远端分支列表)，通过完整 refname 前缀区分避免额外派发 git remote."""
+        fmt = "%(HEAD)|%(refname)|%(refname:short)|%(upstream:short)|%(upstream:track)|%(objectname:short)|%(contents:subject)"
         code, raw, _, _ = self.run_raw(
             repo_path,
             ["for-each-ref", f"--format={fmt}", "refs/heads", "refs/remotes"],
@@ -822,21 +838,16 @@ class GitClient:
         if code != 0:
             return locals_list, remotes_list
 
-        # 探测所有 remote 名称前缀以准确区分 refs/heads 与 refs/remotes
-        _, rem_raw, _, _ = self.run_raw(repo_path, ["remote"], check=False)
-        remotes_set = set(decode_bytes_smart(rem_raw).split())
-
         for line in decode_bytes_smart(raw).splitlines():
             if not line.strip():
                 continue
-            parts = line.split("|", 5)
-            if len(parts) < 6:
+            parts = line.split("|", 6)
+            if len(parts) < 7:
                 continue
-            head_mark, name, upstream, track, short_oid, subject = parts
-            if name.endswith("/HEAD") or name in remotes_set:
+            head_mark, full_ref, name, upstream, track, short_oid, subject = parts
+            is_remote = full_ref.startswith("refs/remotes/")
+            if is_remote and (full_ref.endswith("/HEAD") or "/" not in name):
                 continue
-            first_seg = name.split("/", 1)[0]
-            is_remote = (head_mark != "*") and ("/" in name) and (first_seg in remotes_set)
             ahead = 0
             behind = 0
             if track:
@@ -1281,7 +1292,7 @@ class GitClient:
             for idx, rb in enumerate(raw_lines, start=1):
                 txt = decode_bytes_smart(rb).rstrip("\r\n")
                 hunk.lines.append(
-                    DiffLine(origin="+", text=txt, raw_bytes=b"+" + rb, old_lineno=None, new_lineno=idx)
+                    DiffLine(origin="+", text=txt, raw_bytes=b"", old_lineno=None, new_lineno=idx)
                 )
             res.hunks.append(hunk)
             return res
@@ -1291,7 +1302,7 @@ class GitClient:
             ["diff", "-U3", f"{ref}^1", ref, "--", file_path],
             check=False,
         )
-        return self._parse_unified_diff(file_path, raw_diff, max_lines=max_lines)
+        return self._parse_unified_diff(file_path, raw_diff, max_lines=max_lines, keep_raw_bytes=False)
 
     def extract_stash_files_to_worktree(
         self,

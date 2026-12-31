@@ -63,7 +63,56 @@ def _row_bg_color(is_active: bool, is_hover: bool, depth: int) -> QColor:
 
 
 class RepoItemDelegate(QStyledItemDelegate):
-    """自绘双行仓库条目：上行仓库名 + 右侧状态胶囊，下行分支名."""
+    """自绘双行仓库条目：上行仓库名 + 右侧状态胶囊，下行分支名（缓存字体对象避免高频重绘分配）."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._font_cache_key: str = ""
+        self._badge_font: Optional[QFont] = None
+        self._fm_badge: Optional[QFontMetrics] = None
+        self._title_root_font: Optional[QFont] = None
+        self._fm_title_root: Optional[QFontMetrics] = None
+        self._title_child_font: Optional[QFont] = None
+        self._fm_title_child: Optional[QFontMetrics] = None
+        self._title_child_bold_font: Optional[QFont] = None
+        self._fm_title_child_bold: Optional[QFontMetrics] = None
+        self._branch_font: Optional[QFont] = None
+        self._fm_branch: Optional[QFontMetrics] = None
+
+    def _ensure_fonts(self, base_font: QFont) -> None:
+        key = base_font.key()
+        if key == self._font_cache_key and self._fm_badge is not None:
+            return
+        self._font_cache_key = key
+
+        bf = QFont(base_font)
+        bf.setPointSizeF(8.5)
+        bf.setBold(True)
+        self._badge_font = bf
+        self._fm_badge = QFontMetrics(bf)
+
+        tr = QFont(base_font)
+        tr.setPointSizeF(10.2)
+        tr.setBold(True)
+        self._title_root_font = tr
+        self._fm_title_root = QFontMetrics(tr)
+
+        tc = QFont(base_font)
+        tc.setPointSizeF(9.6)
+        tc.setBold(False)
+        self._title_child_font = tc
+        self._fm_title_child = QFontMetrics(tc)
+
+        tcb = QFont(base_font)
+        tcb.setPointSizeF(9.6)
+        tcb.setBold(True)
+        self._title_child_bold_font = tcb
+        self._fm_title_child_bold = QFontMetrics(tcb)
+
+        brf = QFont(base_font)
+        brf.setPointSizeF(8.6)
+        self._branch_font = brf
+        self._fm_branch = QFontMetrics(brf)
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         depth = index.data(ROLE_REPO_DEPTH) or 0
@@ -93,13 +142,12 @@ class RepoItemDelegate(QStyledItemDelegate):
             painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
 
         # 右侧胶囊徽标计算（先从右往左排胶囊，剩余宽度留给仓库标题防挤压）
+        self._ensure_fonts(option.font)
         right_x = float(rect.right() - 8)
         top_row_cy = float(rect.top() + (15 if depth == 0 else 14))
 
-        badge_font = QFont(option.font)
-        badge_font.setPointSizeF(8.5)
-        badge_font.setBold(True)
-        fm_badge = QFontMetrics(badge_font)
+        badge_font = self._badge_font
+        fm_badge = self._fm_badge
 
         pills = []
         if summary and summary.is_valid:
@@ -184,15 +232,16 @@ class RepoItemDelegate(QStyledItemDelegate):
 
         left_x += 15.0
 
-        title_font = QFont(option.font)
         if depth == 0:
-            title_font.setPointSizeF(10.2)
-            title_font.setBold(True)
+            title_font = self._title_root_font
+            fm_title = self._fm_title_root
+        elif is_active:
+            title_font = self._title_child_bold_font
+            fm_title = self._fm_title_child_bold
         else:
-            title_font.setPointSizeF(9.6)
-            title_font.setBold(is_active)
+            title_font = self._title_child_font
+            fm_title = self._fm_title_child
         painter.setFont(title_font)
-        fm_title = QFontMetrics(title_font)
 
         avail_title_w = max(20, int(right_x - left_x - 4))
         if is_active:
@@ -211,10 +260,9 @@ class RepoItemDelegate(QStyledItemDelegate):
         )
 
         # 第二行：当前分支名（自绘圆点标识，去掉粗糙 Emoji）
-        branch_font = QFont(option.font)
-        branch_font.setPointSizeF(8.6)
+        branch_font = self._branch_font
+        fm_branch = self._fm_branch
         painter.setFont(branch_font)
-        fm_branch = QFontMetrics(branch_font)
 
         bot_y = float(rect.top() + (26 if depth == 0 else 23))
         branch_left = left_x
@@ -252,6 +300,7 @@ class RepoTreeWidget(QTreeWidget):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        self._hover_y: int = -1
         self.setHeaderHidden(True)
         self.setIndentation(self.INDENT)
         self.setRootIsDecorated(True)
@@ -260,6 +309,15 @@ class RepoTreeWidget(QTreeWidget):
         self.setMouseTracking(True)
         self.setItemDelegate(RepoItemDelegate(self))
         self.apply_theme()
+
+    def mouseMoveEvent(self, event) -> None:
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        self._hover_y = pos.y()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover_y = -1
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
@@ -294,9 +352,7 @@ class RepoTreeWidget(QTreeWidget):
 
         depth: int = index.data(ROLE_REPO_DEPTH) or 0
         is_active: bool = bool(index.data(ROLE_IS_ACTIVE))
-        cursor_pos = self.viewport().mapFromGlobal(self.cursor().pos())
-        row_full = QRect(0, rect.top(), self.viewport().width(), rect.height())
-        is_hover = self.underMouse() and row_full.contains(cursor_pos)
+        is_hover = rect.top() <= self._hover_y <= rect.bottom()
 
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, True)

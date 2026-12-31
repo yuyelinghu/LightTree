@@ -210,6 +210,17 @@ class HistoryPanel(QWidget):
             return
         self.diff_viewer.set_diff(diff, mode="readonly")
 
+    def release_inactive_cache(self) -> None:
+        """当窗口长期最小化且处于非历史页时，释放提交节点与大 Diff HTML 缓存."""
+        self._current_commit_oid = ""
+        self._current_file_path = ""
+        self.count_label.setText("0 条提交")
+        self.graph_view.set_commits([])
+        self.meta_box.clear()
+        self.files_count_pill.setText("0")
+        self.files_list.clear()
+        self.diff_viewer.clear_diff("切换到历史视图后自动加载")
+
     # ------------------------------------------------------------------
     # 交互回调
     # ------------------------------------------------------------------

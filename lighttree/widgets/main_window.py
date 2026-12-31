@@ -1,12 +1,13 @@
 """LightTree 主窗口：统筹多仓库切换、顶部远端/分支工具栏、异步 Git 刷新与错误处理."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import gc
 import os
 import subprocess
 import time
 from typing import List, Optional
 
-from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtCore import QEvent, QSize, QTimer, Qt
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -76,6 +77,11 @@ class MainWindow(QMainWindow):
         self.toast.view_detail_requested.connect(self._show_command_log)
 
         self.tasks.busy_changed.connect(self._on_busy_changed)
+
+        # 最小化后台闲置 90 秒后自动释放隐藏面板的大 Diff/历史 DOM 缓存并触发 GC
+        self._idle_gc_timer = QTimer(self)
+        self._idle_gc_timer.setSingleShot(True)
+        self._idle_gc_timer.timeout.connect(self._on_minimized_idle_trim)
 
         # 首次启动自动探测常用仓库（如传入目录或 F:\MiniGame_universe\Source 及其子仓库）
         self._bootstrap_initial_repos(initial_repo)
@@ -381,14 +387,31 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            if self.isMinimized():
+                self._idle_gc_timer.start(90_000)
+            else:
+                self._idle_gc_timer.stop()
         # 从外部编辑器切回窗口时轻量刷新工作区状态（间隔 >= 4s 且空闲且无模态弹窗时触发）
         if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self._idle_gc_timer.stop()
             if QApplication.activeModalWidget() is not None:
                 return
             now = time.monotonic()
             if (not self._is_busy) and self.cfg.active_repo and (now - self._last_auto_refresh_ts > 4.0):
                 self._last_auto_refresh_ts = now
                 self._reload_status_only()
+
+    def _on_minimized_idle_trim(self) -> None:
+        if not self.isMinimized() or self._is_busy:
+            return
+        cur = self.stack.currentWidget()
+        if cur is not self.history_panel:
+            self.history_panel.release_inactive_cache()
+            self._log_dirty = True
+        if cur is not self.stash_panel:
+            self.stash_panel.diff_viewer.clear_diff("选择左侧贮藏文件查看变更")
+        gc.collect()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -550,6 +573,7 @@ class MainWindow(QMainWindow):
             self.tasks.submit(
                 lambda p=rp: self.git.get_repo_summary(p),
                 on_success=self.sidebar.update_repo_summary,
+                channel=f"bg_sum:{rp.lower()}",
                 priority=-1,
             )
 

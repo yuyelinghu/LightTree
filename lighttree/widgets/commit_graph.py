@@ -88,6 +88,38 @@ class CommitGraphDelegate(QStyledItemDelegate):
     LEFT_PAD = 10
     NODE_RADIUS = 4.2
 
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._font_cache_key: str = ""
+        self._tag_font: Optional[QFont] = None
+        self._fm_tag: Optional[QFontMetrics] = None
+        self._subj_font: Optional[QFont] = None
+        self._fm_subj: Optional[QFontMetrics] = None
+        self._subj_bold_font: Optional[QFont] = None
+        self._fm_subj_bold: Optional[QFontMetrics] = None
+
+    def _ensure_fonts(self, base_font: QFont) -> None:
+        key = base_font.key()
+        if key == self._font_cache_key and self._fm_tag is not None:
+            return
+        self._font_cache_key = key
+
+        tf = QFont(base_font)
+        tf.setPointSizeF(max(base_font.pointSizeF() - 1.0, 8.5))
+        tf.setBold(True)
+        self._tag_font = tf
+        self._fm_tag = QFontMetrics(tf)
+
+        sf = QFont(base_font)
+        sf.setBold(False)
+        self._subj_font = sf
+        self._fm_subj = QFontMetrics(sf)
+
+        sfb = QFont(base_font)
+        sfb.setBold(True)
+        self._subj_bold_font = sfb
+        self._fm_subj_bold = QFontMetrics(sfb)
+
     def _lane_color(self, idx: int) -> QColor:
         colors = get_theme()["graph_lane_colors"]
         return QColor(colors[idx % len(colors)])
@@ -188,11 +220,9 @@ class CommitGraphDelegate(QStyledItemDelegate):
         cur_x = float(bx + self.LEFT_PAD + lanes_span * self.LANE_WIDTH + 6)
 
         # 6. 绘制分支 / 远端 / Tag 胶囊标签
-        tag_font = QFont(option.font)
-        tag_font.setPointSizeF(max(option.font.pointSizeF() - 1.0, 8.5))
-        tag_font.setBold(True)
-        painter.setFont(tag_font)
-        fm_tag = QFontMetrics(tag_font)
+        self._ensure_fonts(option.font)
+        painter.setFont(self._tag_font)
+        fm_tag = self._fm_tag
 
         pill_styles = th["ref_pills"]
 
@@ -219,11 +249,9 @@ class CommitGraphDelegate(QStyledItemDelegate):
             cur_x += pill_w + 5.0
 
         # 7. 绘制提交标题（Subject）
-        subj_font = QFont(option.font)
-        if is_head:
-            subj_font.setBold(True)
+        subj_font = self._subj_bold_font if is_head else self._subj_font
+        fm_subj = self._fm_subj_bold if is_head else self._fm_subj
         painter.setFont(subj_font)
-        fm_subj = QFontMetrics(subj_font)
 
         avail_w = int(rect.right() - cur_x - 8)
         if avail_w > 10:
