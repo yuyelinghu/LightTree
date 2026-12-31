@@ -1,4 +1,7 @@
-# LightTree — 轻量级自用 Git 图形客户端
+# LightTree — 轻量级多仓 Git 图形客户端
+
+> ### 📦 免安装单文件直接下载（无需安装 Python、无需拉取源码仓库）
+> - **[⬇ 点击直接下载 `LightTree.exe`（Windows 单文件绿色版，下载双击即用）](https://github.com/yuyelinghu/LightTree/raw/main/LightTree.exe)**
 
 基于 **Python + PySide6 + 原生 `git.exe` 异步管道** 构建的轻量级 Sourcetree 替代工具，针对大型多仓工程（如 `Source` + `Core/RainbowEngine` + `AssetRuntime`）做了专门提速与防误操作定制。
 
